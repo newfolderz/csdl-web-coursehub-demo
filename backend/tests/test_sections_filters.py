@@ -1,73 +1,85 @@
-"""Test bộ lọc không cần PostgreSQL, Docker hoặc HTTP."""
-from backend.app.section_filters import filter_sections
+from unittest.mock import MagicMock
+
+import pytest
+
+from backend.app import main
 
 
 ROWS = [
-    {"class_id": "WEB-01", "course_code": "INT2204", "remaining": 0},
-    {"class_id": "WEB-02", "course_code": "INT2204", "remaining": 2},
-    {"class_id": "DM-01", "course_code": "INT2205", "remaining": 1},
+    {
+        "class_id": "INT2204-01",
+        "course_code": "INT2204",
+        "capacity": 30,
+        "enrolled": 30,
+        "remaining": 0,
+    },
+    {
+        "class_id": "INT2204-02",
+        "course_code": "INT2204",
+        "capacity": 30,
+        "enrolled": 28,
+        "remaining": 2,
+    },
+    {
+        "class_id": "INT2205-01",
+        "course_code": "INT2205",
+        "capacity": 30,
+        "enrolled": 20,
+        "remaining": 10,
+    },
 ]
 
 
-def ids(rows):
-    return [row["class_id"] for row in rows]
+def _call_list_sections(monkeypatch, *, course_code=None, available_only=False):
+    connection = MagicMock()
+    connection.__enter__.return_value = connection
+    connection.execute.return_value.mappings.return_value.all.return_value = ROWS
+    monkeypatch.setattr(main.engine, "connect", lambda: connection)
+
+    result = main.list_sections(
+        q=None,
+        course_code=course_code,
+        available_only=available_only,
+        skip=0,
+        limit=10,
+    )
+    statement, parameters = connection.execute.call_args.args
+    return result, str(statement), parameters
 
 
-def test_default_preserves_current_response_and_order():
-    assert ids(filter_sections(ROWS)) == ["WEB-01", "WEB-02", "DM-01"]
+@pytest.mark.parametrize("course_code", ["INT2204", "int2204"])
+def test_course_code_filter_matches_case_insensitively(monkeypatch, course_code):
+    result, sql, parameters = _call_list_sections(
+        monkeypatch,
+        course_code=course_code,
+    )
+
+    assert [row["class_id"] for row in result] == [
+        "INT2204-01",
+        "INT2204-02",
+    ]
+    assert "LOWER(s.course_code) = LOWER(:course_code)" in sql
+    assert parameters["course_code"] == course_code
 
 
-def test_available_only_excludes_full_sections():
-    assert ids(filter_sections(ROWS, available_only=True)) == ["WEB-02", "DM-01"]
+def test_unknown_course_code_returns_empty_list(monkeypatch):
+    result, _, parameters = _call_list_sections(
+        monkeypatch,
+        course_code="INT9999",
+    )
+
+    assert result == []
+    assert parameters["course_code"] == "INT9999"
 
 
-def test_course_code_matches_case_insensitively():
-    assert ids(filter_sections(ROWS, course_code=" int2204 ")) == ["WEB-01", "WEB-02"]
+def test_course_code_filter_combines_with_available_only(monkeypatch):
+    result, sql, parameters = _call_list_sections(
+        monkeypatch,
+        course_code="INT2204",
+        available_only=True,
+    )
 
-
-def test_combined_filters():
-    assert ids(filter_sections(ROWS, course_code="INT2204", available_only=True)) == ["WEB-02"]
-
-
-def test_empty_result_is_valid():
-    assert filter_sections(ROWS, course_code="INT9999") == []
-
-"""Test bộ lọc không cần PostgreSQL, Docker hoặc HTTP."""
-from backend.app.section_filters import filter_sections
-
-
-ROWS = [
-    {"class_id": "WEB-01", "course_code": "INT2204", "remaining": 0},
-    {"class_id": "WEB-02", "course_code": "INT2204", "remaining": 2},
-    {"class_id": "DM-01", "course_code": "INT2205", "remaining": 1},
-]
-
-
-def ids(rows):
-    return [row["class_id"] for row in rows]
-
-
-def test_default_preserves_current_response_and_order():
-    assert ids(filter_sections(ROWS)) == ["WEB-01", "WEB-02", "DM-01"]
-
-
-def test_available_only_excludes_full_sections():
-    assert ids(filter_sections(ROWS, available_only=True)) == ["WEB-02", "DM-01"]
-
-
-def test_course_code_matches_case_insensitively():
-    assert ids(filter_sections(ROWS, course_code=" int2204 ")) == ["WEB-01", "WEB-02"]
-
-
-def test_combined_filters():
-    assert ids(filter_sections(ROWS, course_code="INT2204", available_only=True)) == ["WEB-02"]
-
-
-def test_empty_result_is_valid():
-    assert filter_sections(ROWS, course_code="INT9999") == []
-
-
-def test_source_data_is_not_modified():
-    snapshot = [row.copy() for row in ROWS]
-    filter_sections(ROWS, available_only=True)
-    assert ROWS == snapshot
+    assert [row["class_id"] for row in result] == ["INT2204-02"]
+    assert "LOWER(s.course_code) = LOWER(:course_code)" in sql
+    assert "s.remaining > 0" in sql
+    assert parameters["course_code"] == "INT2204"
