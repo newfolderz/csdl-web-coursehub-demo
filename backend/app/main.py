@@ -12,6 +12,8 @@ from .schemas import EnrollmentCreate, CapacityUpdate
 
 from fastapi.middleware.cors import CORSMiddleware
 
+from backend.app.section_filters import filter_sections
+
 logger = logging.getLogger(__name__)
 
 app = FastAPI(
@@ -96,7 +98,7 @@ def get_course(course_code: str) -> dict[str, object]:
 @app.get("/sections")
 def list_sections(
         q: str | None = Query(default=None, min_length=1),
-        course_code: str | None = Query(default=None, min_length=1),
+        course_code: str | None = None,
         available_only: bool = False,
         skip: int = Query(default=0, ge=0),
         limit: int = Query(default=10, ge=1, le=50),
@@ -125,8 +127,10 @@ def list_sections(
             )
             parameters["keyword"] = f"%{keyword}%"
         if course_code is not None:
-            conditions.append("s.course_code = :course_code")
-            parameters["course_code"] = course_code.upper()
+            conditions.append(
+                "LOWER(s.course_code) = LOWER(:course_code)"
+            )
+            parameters["course_code"] = course_code
         if available_only:
             conditions.append("s.remaining > 0")
         if conditions:
@@ -134,7 +138,10 @@ def list_sections(
         sql += " ORDER BY s.class_id LIMIT :limit OFFSET :skip"
         with engine.connect() as connection:
             rows = connection.execute(text(sql), parameters).mappings().all()
-        return [dict(row) for row in rows]
+        return filter_sections(
+            rows, course_code=course_code, available_only=available_only
+        )
+
 
 @app.get("/students/{student_id}/enrollments")
 def list_student_enrollments(student_id: str) -> list[dict[str, object]]:

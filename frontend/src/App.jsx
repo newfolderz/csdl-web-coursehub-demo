@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, getEnrollmentEvents, getSections } from "./api.js";
+import { api, getEnrollmentEvents } from "./api.js";
 import Notice from "./components/Notice.jsx";
 import SectionTable from "./components/SectionTable.jsx";
 import EnrollmentList from "./components/EnrollmentList.jsx";
@@ -35,12 +35,19 @@ export default function App() {
       setLoading(true);
       setError("");
       try {
-        const [courseData, enrollmentData] = await Promise.all([
+        const params = new URLSearchParams();
+        if (onlyAvailable) params.set("available_only", "true");
+        const suffix = params.toString();
+        const sectionsPath = suffix ? `/sections?${suffix}` : "/sections";
+
+        const [courseData, sectionData, enrollmentData] = await Promise.all([
           api("/courses", options),
+          api(sectionsPath, options),
           api(`/students/${encodeURIComponent(studentId)}/enrollments`, options),
         ]);
         if (controller.signal.aborted) return;
         setCourses(courseData);
+        setSections(sectionData);
         setEnrollments(enrollmentData);
       } catch (err) {
         if (controller.signal.aborted) return;
@@ -54,35 +61,7 @@ export default function App() {
     }
     loadData();
     return () => controller.abort();
-  }, [studentId, refresh]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    async function loadSections() {
-      setLoading(true);
-      setError("");
-      try {
-        const sectionData = await getSections({
-          search,
-          courseCode,
-          onlyAvailable,
-          skip: sectionPage * SECTION_PAGE_SIZE,
-          limit: SECTION_PAGE_SIZE,
-          signal: controller.signal,
-        });
-        if (!controller.signal.aborted) setSections(sectionData);
-      } catch (err) {
-        if (!controller.signal.aborted) {
-          setSections([]);
-          setError(err.message);
-        }
-      } finally {
-        if (!controller.signal.aborted) setLoading(false);
-      }
-    }
-    loadSections();
-    return () => controller.abort();
-  }, [search, courseCode, onlyAvailable, sectionPage, refresh]);
+  }, [studentId, refresh, onlyAvailable]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -158,12 +137,21 @@ export default function App() {
     const courseCodes = ["INT2204", "INT2205", "INT2206"].filter((code) =>
       courses.some((course) => course.code === code),
     );
-  const rows = sections.map((section) => ({
-    ...section,
-    course_name: courses.find((course) => course.code === section.course_code)?.name
-      ?? section.course_code,
-    registered: enrollments.some((item) => item.class_section_id === section.class_id),
-  }));
+  const keyword = search.trim().toLowerCase();
+  const rows = sections
+    .map((section) => ({
+      ...section,
+      course_name: courses.find((course) => course.code === section.course_code)?.name
+        ?? section.course_code,
+      registered: enrollments.some(
+        (item) => item.class_section_id === section.class_id,
+      ),
+    }))
+    .filter((row) =>
+      `${row.class_id} ${row.course_code} ${row.course_name}`
+        .toLowerCase()
+        .includes(keyword),
+    );
   const hasNextSectionPage = sections.length === SECTION_PAGE_SIZE;
   const disabled = loading || busy || Boolean(error);
 
